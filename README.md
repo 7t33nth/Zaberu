@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Tailwind-3-06B6D4?logo=tailwindcss&logoColor=white" alt="Tailwind" />
   <img src="https://img.shields.io/badge/Firebase-Firestore%20%2B%20Auth-FFCA28?logo=firebase&logoColor=black" alt="Firebase" />
   <img src="https://img.shields.io/badge/PWA-installable-5A0FC8" alt="PWA" />
-  <img src="https://img.shields.io/badge/tests-104%20passing-brightgreen" alt="Tests" />
+  <img src="https://img.shields.io/badge/tests-105%20passing-brightgreen" alt="Tests" />
   <img src="https://img.shields.io/badge/FIZTEX%20Hackathon-2026-0B1A3B" alt="Hackathon" />
   <img src="https://img.shields.io/badge/status-prototype-orange" alt="Status" />
 </p>
@@ -149,7 +149,7 @@
 
 5. **Один фасад, два хранилища.** Экраны знают только про [`src/lib/api.js`](src/lib/api.js). Если задан `VITE_FIREBASE_PROJECT_ID`, данные идут в Firestore, а если нет, в `localStorage`. Поэтому локально проект запускается без всякой настройки, а вкладки браузера синхронизируются через `BroadcastChannel`.
 
-6. **Клиенту не верим.** Браузер отправляет только ID блюд, количество и время. Цены, скидку, номер и время создания подставляет серверная функция [`server/orders.js`](server/orders.js), она же проверяет количество, слот и промокод. Прямая запись заказов и слотов закрыта в [`firestore.rules`](firestore.rules), а сотрудник видит и двигает только заказы своих заведений. Повторная отправка того же заказа не создаёт второй, с одного IP принимается не больше 20 заказов за 10 минут. Это проверяют 29 тестов правил и 15 тестов сервера на эмуляторе (нужна Java 21+). Какие риски остались, написано в разделе [«Честно о статусе»](#честно-о-статусе).
+6. **Клиенту не верим.** Браузер отправляет только ID блюд, количество и время. Цены, скидку, номер и время создания подставляет серверная функция [`server/orders.js`](server/orders.js), она же проверяет количество, слот и промокод. Прямая запись заказов и слотов закрыта в [`firestore.rules`](firestore.rules), а сотрудник видит и двигает только заказы своих заведений. Повторная отправка того же заказа не создаёт второй, с одного IP принимается не больше 20 заказов за 10 минут. Это проверяют 29 тестов правил и 16 тестов сервера на эмуляторе (нужна Java 21+). Какие риски остались, написано в разделе [«Честно о статусе»](#честно-о-статусе).
 
 7. **Смена суток и лимиты Firestore.** Когда меняется дата, подписки пересоздаются, чтобы кухня не «залипала» во вчера ([`src/lib/dayRollover.js`](src/lib/dayRollover.js)). Заказы кухни читаются четырьмя запросами: одним не выйдет, потому что Firestore разрешает в операторе `in` до 30 значений, а два фильтра `in` перемножаются (18 заведений × 2 статуса = 36).
 

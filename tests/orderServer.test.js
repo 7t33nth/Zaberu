@@ -271,3 +271,11 @@ test('HTTP: коды ответов и мусор на входе', async () => 
     { ok: true }
   ]);
 });
+
+// Среда функций Netlify не умеет require() ES-модулей, а обычный Node 22+ умеет и такую ошибку
+// прячет. Поэтому test:rules запускается с флагом --no-experimental-require-module.
+test('функция Netlify загружается в условиях хостинга', async () => {
+  assert.equal(process.features.require_module, false);
+  const { default: handler } = await import('../netlify/functions/order.js');
+  assert.equal((await handler(new Request('http://x/'), {})).status, 405);
+});
