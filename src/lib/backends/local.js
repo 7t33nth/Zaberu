@@ -1,6 +1,9 @@
 // Автономный бэкенд: данные лежат в localStorage, вкладки/окна одного браузера
 // синхронизируются через BroadcastChannel и событие storage. Работает без интернета и без настройки.
-import { SlotFullError } from '../errors.js';
+import { promos } from '../../../server/promos.js';
+import { dishById, restaurantById } from '../../data/index.js';
+import { assertPickupTime, buildOrder, findPromo, priceLines, resolveLines } from '../checkout.js';
+import { OrderError, SlotFullError } from '../errors.js';
 import { CANCEL_WINDOW_MS, RECEIVE_GRACE_MS, dayKey, startOfDay } from '../time.js';
 import { subscribeWithDayRollover } from '../dayRollover.js';
 
@@ -96,6 +99,35 @@ export function subscribeSlots(restaurantId, cb) {
       return loads;
     }, cb)
   );
+}
+
+const catalog = { restaurantById, dishById };
+export const newOrderId = newId;
+
+// Те же проверки, что на сервере (server/orders.js). Общего лимита здесь нет: база у каждого своя.
+function takePromo(rawCode) {
+  const promo = findPromo(promos, rawCode);
+  const usedToday = Object.values(read().orders).filter(
+    (o) => o.promo?.code === promo.code && o.status !== 'cancelled' && isToday(o)
+  ).length;
+  if (usedToday >= promo.perClientPerDay) throw new OrderError('promo_limit');
+  return promo;
+}
+
+export async function checkPromo(input) {
+  const { lines } = resolveLines(input, catalog);
+  const promo = takePromo(input.promo);
+  const { discount, total } = priceLines(lines, promo);
+  return { code: promo.code, percent: promo.percent, discount, total };
+}
+
+export async function submitOrder(input) {
+  const resolved = resolveLines(input, catalog);
+  const order = buildOrder(input, resolved, input.promo ? takePromo(input.promo) : null);
+  // Занятость слота проверит placeOrder ниже
+  assertPickupTime({ ...resolved, pickupAt: order.pickupAt, used: 0, now: Date.now() });
+  const { slotCapacity: capacity, code: codePrefix } = resolved.restaurant;
+  return placeOrder(order, { capacity, codePrefix });
 }
 
 export async function placeOrder(order, { capacity, codePrefix }) {

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { subscribeWithDayRollover } from '../src/lib/dayRollover.js';
 
-const at = (y, m, d, h, min, s = 0) => new Date(y, m - 1, d, h, min, s, 0).getTime();
+// Время Алматы (UTC+5)
+const at = (y, m, d, h, min, s = 0) => Date.UTC(y, m - 1, d, h - 5, min, s);
 
 function tracked() {
   const state = { created: 0, stopped: 0 };

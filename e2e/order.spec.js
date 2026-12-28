@@ -107,3 +107,30 @@ test('язык интерфейса переключается на англий
   await page.getByRole('button', { name: 'EN', exact: true }).filter({ visible: true }).click();
   await expect(title).toContainText('Lunch without the wait');
 });
+
+test('промокод снижает цену только на блюда акции', async ({ page }) => {
+  await page.goto('/restaurant/r03');
+  await page.getByRole('button', { name: `Добавить: ${DISH}` }).click();
+  await page
+    .getByRole('button', { name: /Выбрать время/ })
+    .filter({ visible: true })
+    .click();
+  const sheet = page.getByRole('dialog', { name: 'Оформление заказа' });
+  await sheet.getByRole('button', { name: 'Далее' }).click();
+
+  const promo = sheet.getByLabel('Промокод (необязательно)');
+  await promo.fill('nope');
+  await sheet.getByRole('button', { name: 'Применить' }).click();
+  await expect(sheet.getByText('Такого промокода нет.')).toBeVisible();
+
+  await promo.fill('3aberuishere');
+  await sheet.getByRole('button', { name: 'Применить' }).click();
+  // 1650 ₸ − 10%
+  const pay = sheet.getByRole('button', { name: /^Оплатить · 1\s485/ });
+  await expect(pay).toBeVisible();
+  await pay.click();
+
+  await expect(page).toHaveURL(/\/order\/.+/);
+  await expect(page.getByText(/Промокод 3ABERUISHERE/)).toBeVisible();
+  await expect(page.getByText(/^1\s485/)).toBeVisible();
+});

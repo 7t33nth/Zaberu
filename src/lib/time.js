@@ -14,18 +14,22 @@ export const CANCEL_WINDOW_MS = 3 * 60 * 1000;
 // меняйте и другое.
 export const RECEIVE_GRACE_MS = 3 * 60 * 60 * 1000;
 
+// Заведения работают в Алматы, поэтому часы, слоты и смена суток считаются по времени Алматы,
+// а не устройства: сервер живёт в UTC, а клиент может открыть сайт из другого пояса.
+// UTC+5 без перехода на летнее время.
+export const TZ_OFFSET_MS = 5 * 60 * 60 * 1000;
+const inAlmaty = (ms) => new Date(Number(ms) + TZ_OFFSET_MS);
+
 export const ceilToSlot = (ms) => Math.ceil(ms / SLOT_MS) * SLOT_MS;
 
 export function dayKey(date = new Date()) {
-  const d = new Date(date);
+  const d = inAlmaty(date);
   const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}`;
 }
 
 export function startOfDay(ms = Date.now()) {
-  const d = new Date(ms);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+  return Math.floor((ms + TZ_OFFSET_MS) / DAY_MS) * DAY_MS - TZ_OFFSET_MS;
 }
 
 // "10:00-23:00" -> { open: 600, close: 1380 } (минуты от полуночи). "11:00-00:00" -> close = 1440.
@@ -171,8 +175,8 @@ export function buildSlots({ hours, prepMinutes, loads = {}, capacity, units, no
 export const pad2 = (n) => String(n).padStart(2, '0');
 
 export function formatClock(ms) {
-  const d = new Date(ms);
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const d = inAlmaty(ms);
+  return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
 }
 
 export function formatCountdown(ms) {

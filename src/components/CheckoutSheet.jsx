@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Sheet from './Sheet.jsx';
 import Steps from './Steps.jsx';
 import { useCart, useCartSummary } from '../store/useCart.js';
-import { placeOrder, subscribeSlots } from '../lib/api.js';
-import { SlotFullError } from '../lib/errors.js';
+import { checkPromo, newOrderId, placeOrder, subscribeSlots } from '../lib/api.js';
+import { OrderError, SlotFullError } from '../lib/errors.js';
 import { addMyOrderId, getSavedName, saveName } from '../lib/myOrders.js';
 import {
   DAY_MS,
@@ -19,6 +19,15 @@ import {
 import { LocationIcon, CloseIcon } from './Icons.jsx';
 import Thumb from './Thumb.jsx';
 import { useLang, useT } from '../lib/i18n/store.js';
+
+// Код отказа -> ключ словаря. Остальные отказы показываем общим текстом.
+const ORDER_ERRORS = {
+  slot_unavailable: 'checkout.timeJustTaken',
+  too_many: 'checkout.tooMany',
+  promo_invalid: 'checkout.promoInvalid',
+  promo_no_items: 'checkout.promoNoItems',
+  promo_limit: 'checkout.promoLimit'
+};
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -100,6 +109,12 @@ export default function CheckoutSheet({ open, onClose, restaurant }) {
   const [pay, setPay] = useState('online');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [promoText, setPromoText] = useState('');
+  const [promo, setPromo] = useState(null); // { code, percent, discount, total } после проверки
+  const [promoError, setPromoError] = useState('');
+  const [promoBusy, setPromoBusy] = useState(false);
+  // id будущего заказа: при повторе после обрыва связи отправляем тот же, чтобы не задвоить
+  const attempt = useRef({ key: '', id: '' });
 
   // при каждом открытии начинаем с шага 2 (время)
   useEffect(() => {
@@ -110,6 +125,9 @@ export default function CheckoutSheet({ open, onClose, restaurant }) {
     setComment('');
     setNotice('');
     setBusy(false);
+    setPromoText('');
+    setPromo(null);
+    setPromoError('');
     setName(getSavedName());
   }, [open]);
 
@@ -194,8 +212,7 @@ export default function CheckoutSheet({ open, onClose, restaurant }) {
 
     const minutes = Number(match[1]) * 60 + Number(match[2]);
     const openDay = startOfDay(service.openMs);
-    const openDate = new Date(service.openMs);
-    const openMinutes = openDate.getHours() * 60 + openDate.getMinutes();
+    const openMinutes = (service.openMs - openDay) / 60000;
     // Смена через полночь (например, 12:00–02:00): время до открытия относится к
     // следующему календарному дню, иначе «01:00» указало бы на прошлую ночь.
     const crossesMidnight = service.closeMs - openDay > DAY_MS;
@@ -235,20 +252,42 @@ export default function CheckoutSheet({ open, onClose, restaurant }) {
     }
   }
 
+  async function applyPromo() {
+    if (!promoText.trim() || promoBusy || busy) return;
+    setPromoBusy(true);
+    setPromoError('');
+    try {
+      setPromo(await checkPromo({ restaurant, lines: summary.lines, promo: promoText }));
+    } catch (err) {
+      setPromoError(t(ORDER_ERRORS[err.code] || 'checkout.promoFailed'));
+    } finally {
+      setPromoBusy(false);
+    }
+  }
+
+  function removePromo() {
+    setPromo(null);
+    setPromoText('');
+    setPromoError('');
+  }
+
   async function confirm() {
     if (busy || !selected || summary.units === 0) return;
     setBusy(true);
     setNotice('');
     try {
       await sleep(900); // имитация оплаты для демо — оба способа теперь предоплата
-      const order = await placeOrder({
-        restaurant,
+      const request = {
         lines: summary.lines,
         pickupAt: selected,
         name,
         comment,
-        pay
-      });
+        pay,
+        promo: promo?.code
+      };
+      const key = JSON.stringify(request);
+      if (attempt.current.key !== key) attempt.current = { key, id: await newOrderId() };
+      const order = await placeOrder({ restaurant, ...request, id: attempt.current.id });
       if (name.trim()) saveName(name.trim());
       addMyOrderId(order.id);
       clear();
@@ -256,15 +295,23 @@ export default function CheckoutSheet({ open, onClose, restaurant }) {
       navigate(`/order/${order.id}`);
     } catch (err) {
       setBusy(false);
-      if (err instanceof SlotFullError) {
+      if (err instanceof SlotFullError || err.code === 'slot_unavailable') {
         setNotice(t('checkout.timeJustTaken'));
         setStep(2);
+      } else if (err instanceof OrderError && err.code.startsWith('promo_')) {
+        // Код закончился, пока человек оформлял заказ: возвращаем полную цену и даём решить
+        setPromo(null);
+        setPromoError(t(ORDER_ERRORS[err.code]));
+      } else if (err instanceof OrderError && ORDER_ERRORS[err.code]) {
+        setNotice(t(ORDER_ERRORS[err.code]));
       } else {
         console.error(err);
         setNotice(t('checkout.placeFailed'));
       }
     }
   }
+
+  const total = promo ? promo.total : summary.total;
 
   const waitLabel = selected
     ? selectedIsNextDay
@@ -429,9 +476,57 @@ export default function CheckoutSheet({ open, onClose, restaurant }) {
               </li>
             ))}
           </ul>
-          <div className="flex justify-between font-bold text-ink border-t border-line pt-3 mt-3">
-            <span>{t('checkout.total')}</span>
-            <span>{formatMoney(summary.total)}</span>
+          <div className="border-t border-line pt-3 mt-3">
+            {promo && (
+              <div className="flex justify-between text-sm text-accent-dark font-semibold mb-1">
+                <span>
+                  {t('checkout.promoApplied', { code: promo.code, percent: promo.percent })}
+                </span>
+                <span className="shrink-0">−{formatMoney(promo.discount)}</span>
+              </div>
+            )}
+            <div className="flex justify-between font-bold text-ink">
+              <span>{t('checkout.total')}</span>
+              <span>{formatMoney(total)}</span>
+            </div>
+          </div>
+
+          <div className="mt-4">
+            <label htmlFor="promo" className="text-xs text-muted">
+              {t('checkout.promoLabel')}
+            </label>
+            <div className="mt-1 flex gap-2">
+              <input
+                id="promo"
+                value={promo ? promo.code : promoText}
+                onChange={(e) => {
+                  setPromoText(e.target.value);
+                  setPromoError('');
+                }}
+                onKeyDown={(e) => e.key === 'Enter' && applyPromo()}
+                readOnly={Boolean(promo)}
+                maxLength={32}
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                aria-invalid={Boolean(promoError)}
+                aria-describedby={promoError ? 'promo-error' : undefined}
+                className="min-w-0 flex-1 bg-paper border border-line rounded-xl px-4 py-3 text-base lg:text-sm text-ink uppercase outline-none focus:ring-2 focus:ring-accent-dark"
+              />
+              <button
+                type="button"
+                onClick={promo ? removePromo : applyPromo}
+                disabled={busy || promoBusy || (!promo && !promoText.trim())}
+                className="shrink-0 rounded-xl border border-line bg-card px-4 text-sm font-bold text-ink hover:border-ink/40 transition-colors disabled:opacity-40"
+              >
+                {promo ? t('checkout.promoRemove') : t('checkout.promoApply')}
+              </button>
+            </div>
+            {promoError && (
+              <p id="promo-error" role="alert" className="text-xs font-semibold text-danger mt-1.5">
+                {promoError}
+              </p>
+            )}
           </div>
 
           <label className="block mt-4">
@@ -462,7 +557,7 @@ export default function CheckoutSheet({ open, onClose, restaurant }) {
             <legend className="sr-only">{t('checkout.paymentLegend')}</legend>
             {[
               ['online', t('checkout.payOnline'), t('checkout.payOnlineHint')],
-              ['kaspi', t('checkout.payKaspi'), '']
+              ['kaspi', t('checkout.payKaspi'), t('checkout.payOnlineHint')]
             ].map(([value, title, hint]) => (
               <label
                 key={value}
@@ -498,7 +593,7 @@ export default function CheckoutSheet({ open, onClose, restaurant }) {
                 {t('checkout.payBusy')}
               </>
             ) : (
-              `${t('checkout.pay')} · ${formatMoney(summary.total)}`
+              `${t('checkout.pay')} · ${formatMoney(total)}`
             )}
           </button>
           <p className="text-center text-xs text-muted mt-3">{t('checkout.noSmsNotice')}</p>

@@ -289,6 +289,17 @@ export default function OrderTracking() {
             <span className="text-muted">{formatMoney(it.qty * it.price)}</span>
           </li>
         ))}
+        {order.promo && (
+          <li className="flex justify-between text-accent-dark font-semibold">
+            <span>
+              {t('checkout.promoApplied', {
+                code: order.promo.code,
+                percent: order.promo.percent
+              })}
+            </span>
+            <span className="shrink-0">−{formatMoney(order.discount)}</span>
+          </li>
+        )}
         <li className="flex justify-between font-bold text-ink border-t border-line pt-2 mt-1">
           <span>
             {order.pay === 'kaspi' ? t('order.totalPaidKaspi') : t('order.totalPaidOnline')}

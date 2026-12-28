@@ -1,8 +1,8 @@
 // Данные заведений и меню. Исходник — ../../public/data/*.json из корня репозитория
 // (датасет 18 заведений Алматы). Здесь он приводится к форме, которую ждёт приложение:
 // hours в виде "HH:MM-HH:MM", slotCapacity, code для номера заказа, координаты, эмодзи-заглушки.
-import rawRestaurants from './restaurants.json';
-import rawMenu from './menu.json';
+import rawRestaurants from './restaurants.json' with { type: 'json' };
+import rawMenu from './menu.json' with { type: 'json' };
 import { locationsOf as locationsOfIn } from '../lib/locations.js';
 
 export const DEFAULT_SLOT_CAPACITY = 4;

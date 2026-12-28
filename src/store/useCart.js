@@ -2,9 +2,10 @@ import { useMemo } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { dishById, restaurantById } from '../data/index.js';
+import { MAX_PER_DISH } from '../lib/checkout.js';
 import { estimatePrepMinutes } from '../lib/time.js';
 
-export const MAX_PER_DISH = 10;
+export { MAX_PER_DISH };
 
 const sum = (lines) => Object.values(lines).reduce((s, q) => s + q, 0);
 
@@ -69,7 +70,8 @@ export function useCartSummary() {
   return useMemo(() => {
     const list = Object.entries(lines)
       .map(([id, qty]) => ({ dish: dishById[id], qty }))
-      .filter((l) => l.dish && l.dish.available);
+      // Корзина лежит в localStorage, и её можно поправить руками: чужое количество не считаем
+      .filter((l) => l.dish?.available && Number.isInteger(l.qty) && l.qty > 0);
     const capacity = restaurantId ? restaurantById[restaurantId]?.slotCapacity : undefined;
     return {
       restaurantId,

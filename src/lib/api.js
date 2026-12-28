@@ -3,7 +3,9 @@ import { menu, restaurantById } from '../data/index.js';
 import { SLOT_MS, ceilToSlot } from './time.js';
 
 const useFirebase = Boolean(import.meta.env.VITE_FIREBASE_PROJECT_ID);
-const backendPromise = useFirebase
+// Условие написано через import.meta.env, а не через useFirebase, чтобы сборщик выбросил
+// лишнюю ветку: вместе с demo-бэкендом из сборки уходит и список промокодов.
+const backendPromise = import.meta.env.VITE_FIREBASE_PROJECT_ID
   ? import('./backends/firebase.js')
   : import('./backends/local.js');
 
@@ -29,26 +31,22 @@ export const subscribeOrders = lazySubscribe('subscribeOrders');
 export const subscribeOrder = lazySubscribe('subscribeOrder');
 export const subscribeSlots = lazySubscribe('subscribeSlots');
 
-export async function placeOrder({ restaurant, lines, pickupAt, name = '', comment = '', pay }) {
+// Цены и названия не отправляем: их подставит тот, кто принимает заказ (сервер или demo-база).
+const toItems = (lines) => lines.map(({ dish, qty }) => ({ id: dish.id, qty }));
+
+// id генерируем заранее: повторная отправка с тем же id не создаст второй заказ.
+export const newOrderId = () => backendPromise.then((b) => b.newOrderId());
+
+export async function placeOrder({ restaurant, lines, ...rest }) {
   const b = await backendPromise;
-  const items = lines.map(({ dish, qty }) => ({
-    id: dish.id,
-    name: dish.name,
-    qty,
-    price: dish.price
-  }));
-  const order = {
-    restaurantId: restaurant.id,
-    items,
-    units: items.reduce((s, i) => s + i.qty, 0),
-    total: items.reduce((s, i) => s + i.qty * i.price, 0),
-    pickupAt,
-    name: name.trim().slice(0, 40),
-    comment: comment.trim().slice(0, 140),
-    pay
-  };
-  return b.placeOrder(order, { capacity: restaurant.slotCapacity, codePrefix: restaurant.code });
+  const id = rest.id || b.newOrderId();
+  return b.submitOrder({ ...rest, id, restaurantId: restaurant.id, items: toItems(lines) });
 }
+
+export const checkPromo = ({ restaurant, lines, promo }) =>
+  backendPromise.then((b) =>
+    b.checkPromo({ restaurantId: restaurant.id, items: toItems(lines), promo })
+  );
 
 const patch = (id, fields) => backendPromise.then((b) => b.updateOrder(id, fields));
 const transition = (id, from, fields) =>
@@ -78,11 +76,10 @@ export const markReceived = (id) => {
     b.transitionOrder(id, 'ready', { receivedAt: now, issuedAt: now, status: 'done' })
   );
 };
-// Клиентская отмена: backend сам проставляет cancelledBy/cancelReason, а правила
-// Firestore дополнительно проверяют трёхминутное окно.
+// Клиентская отмена: трёхминутное окно проверяет backend.
 export const cancelOrder = (id) =>
   backendPromise.then((b) => b.cancelOrder(id, { by: 'customer' }));
-// Кухня может отменить и готовый заказ (гость не пришёл) — клиенту это запрещено правилами.
+// Кухня может отменить и готовый заказ (гость не пришёл) — клиенту сервер откажет.
 // reason уходит в заказ, чтобы клиент увидел причину отмены на экране чека.
 export const cancelOrderByStaff = (id, reason = '') =>
   backendPromise.then((b) => b.cancelOrder(id, { allowReady: true, by: 'staff', reason }));

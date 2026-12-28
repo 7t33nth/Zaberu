@@ -1,7 +1,7 @@
 // Общая база Firestore: клиенты и кухня на разных устройствах.
 // Включается, когда заданы VITE_FIREBASE_* (см. .env.example).
-// Занятость слотов хранится в документе days/{restaurantId}_{yyyymmdd} и меняется только
-// в транзакции, поэтому два клиента не смогут занять один и тот же слот сверх лимита.
+// Занятость слотов хранится в документе days/{restaurantId}_{yyyymmdd}; меняет её только
+// сервер в транзакции, поэтому два клиента не смогут занять один слот сверх лимита.
 import {
   collection,
   doc,
@@ -12,12 +12,15 @@ import {
   updateDoc,
   where
 } from 'firebase/firestore';
+import { getAuth } from 'firebase/auth';
 import { firebaseApp } from '../firebaseApp.js';
-import { SlotFullError } from '../errors.js';
-import { dayKey, startOfDay, DAY_MS, RECEIVE_GRACE_MS } from '../time.js';
+import { sanitizeOrder } from '../checkout.js';
+import { errorFromCode } from '../errors.js';
+import { dayKey, startOfDay, DAY_MS } from '../time.js';
 import { subscribeWithDayRollover } from '../dayRollover.js';
 
 const db = getFirestore(firebaseApp);
+const ORDER_API = '/.netlify/functions/order';
 
 export const name = 'firebase';
 
@@ -80,7 +83,7 @@ export function subscribeOrders(restaurantIds, cb) {
       return onSnapshot(
         q,
         (snap) => {
-          lists[i] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+          lists[i] = snap.docs.map((d) => sanitizeOrder({ ...d.data(), id: d.id }));
           settle();
         },
         (err) => {
@@ -99,7 +102,7 @@ export function subscribeOrders(restaurantIds, cb) {
 export function subscribeOrder(id, cb) {
   return onSnapshot(
     doc(db, 'orders', id),
-    (snap) => cb(snap.exists() ? { id: snap.id, ...snap.data() } : null),
+    (snap) => cb(snap.exists() ? sanitizeOrder({ ...snap.data(), id: snap.id }) : null),
     (err) => {
       console.error('order subscription failed', err);
       cb(null);
@@ -135,87 +138,38 @@ export function subscribeSlots(restaurantId, cb) {
   });
 }
 
-export async function placeOrder(order, { capacity, codePrefix }) {
-  const orderRef = doc(collection(db, 'orders'));
-  const ref = dayRef(order.restaurantId, order.pickupAt);
-  const slotKey = String(order.pickupAt);
-
-  return runTransaction(db, async (tx) => {
-    const snap = await tx.get(ref);
-    const data = snap.exists() ? snap.data() : {};
-    const used = data.slots?.[slotKey] || 0;
-    if (used + order.units > capacity) throw new SlotFullError();
-
-    const seq = (data.seq || 0) + 1;
-    const saved = {
-      ...order,
-      code: `${codePrefix}-${String(seq).padStart(3, '0')}`,
-      status: 'pending',
-      createdAt: Date.now()
-    };
-    tx.set(orderRef, saved);
-    tx.set(ref, { seq, slots: { [slotKey]: used + order.units } }, { merge: true });
-    return { id: orderRef.id, ...saved };
+// Заказ, промокод и отмена идут через серверную функцию (server/orders.js): она сама берёт
+// цены из меню и ведёт занятость слотов. Прямая запись закрыта в firestore.rules.
+async function callServer(body, token) {
+  const res = await fetch(ORDER_API, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify(body)
   });
+  const data = await res.json();
+  if (!res.ok) throw errorFromCode(data.error || 'server_error');
+  return data;
 }
+
+export const newOrderId = () => doc(collection(db, 'orders')).id;
+
+export const submitOrder = (input) =>
+  callServer({ ...input, action: 'place' }).then((r) => r.order);
+
+export const checkPromo = (input) => callServer({ ...input, action: 'promo' }).then((r) => r.promo);
 
 export async function updateOrder(id, patch) {
   await updateDoc(doc(db, 'orders', id), patch);
 }
 
-// Отмена заказа — клиентом (в течение трёх минут, это проверяют правила) или сотрудником
-// кухни. Слот освобождается в той же транзакции: счётчик занятости и статус заказа
-// не должны разъезжаться, иначе «отменённый» заказ навсегда держит место в слоте.
-// allowReady — отмена уже готового заказа (гость не пришёл); правила Firestore разрешают
-// это только сотруднику, поэтому клиентский вызов оставляет флаг выключенным.
-// by/reason сохраняем, чтобы клиент видел, кто и почему отменил заказ.
-export async function cancelOrder(id, { allowReady = false, by = 'customer', reason = '' } = {}) {
-  const orderRef = doc(db, 'orders', id);
-  return runTransaction(db, async (tx) => {
-    const snap = await tx.get(orderRef);
-    if (!snap.exists()) return false;
-    const order = snap.data();
-    const status = order.status;
-    // Кухня может отменить заказ на любом этапе, включая готовящийся; клиент —
-    // только pending (окно проверяют правила) или ready при allowReady. Система
-    // отменяет готовый заказ, который не забрали за RECEIVE_GRACE_MS.
-    const systemExpired =
-      by === 'system' &&
-      status === 'ready' &&
-      Date.now() >= (order.readyAt || order.pickupAt || 0) + RECEIVE_GRACE_MS;
-    const cancellable =
-      status === 'pending' ||
-      (allowReady && status === 'ready' && by !== 'system') ||
-      (by === 'staff' && status === 'cooking') ||
-      systemExpired;
-    if (!cancellable) return false;
-
-    const ref = dayRef(order.restaurantId, order.pickupAt);
-    const daySnap = await tx.get(ref);
-    const slotKey = String(order.pickupAt);
-
-    // cancelledFrom нужен прогресс-бару: красный крестик ставится на тот шаг,
-    // в котором заказ был в момент отмены, а cancelledAt — окну 30-минутного показа.
-    const patch = {
-      status: 'cancelled',
-      cancelledBy: by,
-      cancelledAt: Date.now(),
-      cancelledFrom: status
-    };
-    if (by === 'staff')
-      patch.cancelReason = String(reason || '')
-        .trim()
-        .slice(0, 200);
-    tx.update(orderRef, patch);
-    // Если документа дня нет (например, его почистили вручную), писать в days нечего:
-    // создать его здесь нельзя — правила разрешают create только с seq = 1 и одним слотом
-    // (то есть первого заказа дня). Слота тоже нет, так что и освобождать нечего.
-    if (daySnap.exists()) {
-      const used = daySnap.data().slots?.[slotKey] || 0;
-      tx.set(ref, { slots: { [slotKey]: Math.max(0, used - order.units) } }, { merge: true });
-    }
-    return true;
-  });
+// by: 'customer' (первые три минуты), 'system' (готовый заказ не забрали) или 'staff'.
+// Кто отменяет, сервер проверяет сам: сотрудник подтверждает себя токеном входа.
+export async function cancelOrder(id, { by = 'customer', reason = '' } = {}) {
+  const token = by === 'staff' ? await getAuth(firebaseApp).currentUser?.getIdToken() : null;
+  return (await callServer({ action: 'cancel', id, by, reason }, token)).ok;
 }
 
 // Переход статуса только из ожидаемого состояния. Без этого кухня могла «воскресить»

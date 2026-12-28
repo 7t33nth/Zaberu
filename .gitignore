@@ -3,9 +3,10 @@ dist
 .env
 .env.local
 .DS_Store
-.claude-flow
 _MACOSOX
 *-debug.log
 .firebase
+.netlify
+*service-account*.json
 playwright-report
 test-results

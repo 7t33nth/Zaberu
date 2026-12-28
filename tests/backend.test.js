@@ -12,9 +12,8 @@ globalThis.localStorage = {
 const local = await import('../src/lib/backends/local.js');
 const { SlotFullError } = await import('../src/lib/errors.js');
 const { computeMetrics, waitMs } = await import('../src/lib/metrics.js');
-const { ceilToSlot, DAY_MS, RECEIVE_GRACE_MS, SLOT_MS, startOfDay } = await import(
-  '../src/lib/time.js'
-);
+const { ceilToSlot, DAY_MS, RECEIVE_GRACE_MS, SLOT_MS, startOfDay } =
+  await import('../src/lib/time.js');
 
 const base = (over = {}) => ({
   restaurantId: 'r01',
@@ -280,4 +279,25 @@ test('незавершённый вчерашний заказ остаётся 
     orders.map((o) => o.id),
     [active.id]
   );
+});
+
+test('demo-режим считает заказ и промокод так же, как сервер', async () => {
+  await local.resetAll();
+  const { dishById } = await import('../src/data/index.js');
+  const { buildSlots } = await import('../src/lib/time.js');
+  const [{ start }] = buildSlots({ hours: '00:00-24:00', prepMinutes: 30, capacity: 3, units: 1 });
+  const input = {
+    restaurantId: 'r03',
+    items: [{ id: 'r03-001', qty: 1, price: 1 }],
+    pickupAt: start,
+    promo: '3aberuishere'
+  };
+  const { price } = dishById['r03-001'];
+  const total = price - Math.round(price / 10);
+  assert.equal((await local.checkPromo(input)).total, total);
+  for (let i = 0; i < 3; i++) assert.equal((await local.submitOrder(input)).total, total);
+  await assert.rejects(() => local.submitOrder(input), { code: 'promo_limit' });
+  await assert.rejects(() => local.submitOrder({ ...input, items: [{ id: 'r03-001', qty: -1 }] }), {
+    code: 'invalid_order'
+  });
 });

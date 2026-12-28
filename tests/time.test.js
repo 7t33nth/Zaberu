@@ -6,7 +6,9 @@ import {
   SLOT_MS,
   buildSlots,
   ceilToSlot,
+  dayKey,
   estimatePrepMinutes,
+  formatClock,
   formatCountdown,
   hoursForDay,
   isOpenNow,
@@ -18,11 +20,7 @@ import {
   startOfDay
 } from '../src/lib/time.js';
 
-const at = (h, m = 0) => {
-  const d = new Date();
-  d.setHours(h, m, 0, 0);
-  return d.getTime();
-};
+const at = (h, m = 0) => startOfDay() + (h * 60 + m) * 60000;
 
 test('parseHours понимает полночь как конец дня', () => {
   assert.deepEqual(parseHours('10:00-23:00'), { open: 600, close: 1380 });
@@ -162,4 +160,11 @@ test('форматирование', () => {
   assert.equal(pluralPortions(3), '3 порции');
   assert.equal(pluralPortions(5), '5 порций');
   assert.equal(pluralPortions(11), '11 порций');
+});
+
+test('сутки и часы считаются по Алматы, а не по времени устройства', () => {
+  const ms = Date.UTC(2026, 5, 14, 19, 30); // в Алматы уже 00:30 следующего дня
+  assert.equal(dayKey(ms), '20260615');
+  assert.equal(formatClock(ms), '00:30');
+  assert.equal(startOfDay(ms), Date.UTC(2026, 5, 14, 19, 0));
 });

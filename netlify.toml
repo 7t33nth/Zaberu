@@ -3,6 +3,7 @@
   publish = "dist"
 
 [build.environment]
+  NODE_VERSION = "22"
   # Firebase web config is meant to be public (access is controlled by
   # Firestore security rules, not by hiding these values), but Netlify's
   # secrets scanner still flags them once Vite inlines them into the bundle.

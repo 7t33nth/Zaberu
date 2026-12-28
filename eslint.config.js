@@ -5,7 +5,9 @@ import reactRefresh from 'eslint-plugin-react-refresh';
 import globals from 'globals';
 
 export default [
-  { ignores: ['dist', 'node_modules', 'coverage', 'playwright-report', 'test-results'] },
+  {
+    ignores: ['dist', '.netlify', 'node_modules', 'coverage', 'playwright-report', 'test-results']
+  },
   {
     files: ['**/*.{js,jsx}'],
     languageOptions: {
